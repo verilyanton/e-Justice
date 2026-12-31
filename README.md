@@ -18,8 +18,8 @@ source links, linked Markdown, search and NER text, and bounded LLM chunks. Run
 the example document through the live adapter with:
 
 ```sh
-python -m parser.preprocess_legis --doc-id 149970 --language ro
-python -m parser.preprocess_legis --doc-id 149970 --format markdown
+python -m parser.preprocess_legis --doc-id 154104 --language ro
+python -m parser.preprocess_legis --doc-id 154104 --format markdown
 ```
 
 Use `--output path` to write the result to a file. The JSON schema is versioned
@@ -29,3 +29,7 @@ uses an offline HTML fixture:
 ```sh
 python -m unittest discover -s tests
 ```
+
+Python callers can use `preprocess_legis_document("154104")`; it returns a
+`LegalDocument` with `.to_dict()` for the JSON-ready schema. A source and parser
+can be injected for offline processing and tests.

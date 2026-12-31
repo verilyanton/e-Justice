@@ -2,6 +2,7 @@
 
 import re
 from html.parser import HTMLParser
+from datetime import datetime
 from typing import Dict, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 from urllib.request import Request, urlopen
@@ -12,8 +13,8 @@ from ..ports import SourceDocument
 
 BASE_URL = "https://www.legis.md/cautare/getResults"
 _BLOCK_TAGS = {
-    "article", "blockquote", "dd", "div", "dl", "dt", "h1", "h2", "h3",
-    "h4", "h5", "h6", "li", "p", "pre", "section", "td", "th", "tr",
+    "blockquote", "dd", "dt", "h1", "h2", "h3", "h4", "h5", "h6",
+    "li", "p", "pre", "td", "th",
 }
 _SKIP_TAGS = {"script", "style", "noscript", "svg"}
 _STRUCTURE = re.compile(
@@ -24,6 +25,13 @@ _STRUCTURE = re.compile(
 _DOCUMENT_NUMBER = re.compile(
     r"(?:nr\.?|num[ăa]rul)\s*([0-9]+(?:[-/][A-Za-z0-9]+)*)", re.IGNORECASE
 )
+_LEGAL_CODE = re.compile(r"\b[A-ZĂÂÎŞȘŢȚ]{1,12}\d+(?:/\d{4})\b")
+_DOCUMENT_HEADER = re.compile(
+    r"\b(?P<type>LEGE|HOT[ĂÂA]R[ÎÂI]RE|DECRET|DECIZIE|ORDONAN[ŢȚT]Ă|"
+    r"DISPOZI[ŢȚT]IE)\b",
+    re.IGNORECASE,
+)
+_DATE = re.compile(r"\b(?:din\s+)?(?P<date>\d{2}[./-]\d{2}[./-]\d{4})\b", re.I)
 
 
 class _Node:
@@ -62,7 +70,7 @@ class _TreeParser(HTMLParser):
                 break
 
     def handle_data(self, data):
-        if data.strip():
+        if data:
             self.stack[-1].children.append(data)
 
 
@@ -88,6 +96,8 @@ def _markdown_inline(node: _Node, base_url: str = "") -> str:
     for child in node.children:
         if isinstance(child, str):
             output.append(child)
+        elif child.tag == "br":
+            output.append(" ")
         elif child.tag not in _SKIP_TAGS:
             text = _markdown_inline(child, base_url)
             if child.tag == "a" and child.attrs.get("href"):
@@ -98,7 +108,7 @@ def _markdown_inline(node: _Node, base_url: str = "") -> str:
                     output.append(text)
             else:
                 output.append(text)
-    return re.sub(r"[ \t]+", " ", "".join(output)).strip()
+    return re.sub(r"\s+", " ", "".join(output)).strip()
 
 
 def _content_node(root: _Node) -> _Node:
@@ -118,17 +128,45 @@ def _content_node(root: _Node) -> _Node:
 def _blocks(node: _Node, base_url: str) -> List[Tuple[str, str]]:
     blocks = []
 
+    def append_block(tag: str, rendered: str):
+        rendered = re.sub(
+            r"^((?:Articol(?:ul)?|Art\.?)\s*(?:[IVXLCDM]+|"
+            r"\d+(?:[.-]\d+)*))\.(?=\S)",
+            r"\1. ",
+            rendered,
+            flags=re.IGNORECASE,
+        )
+        blocks.append((tag, rendered))
+
     def visit(current: _Node):
         if current.tag in _SKIP_TAGS:
             return
         if current.tag in _BLOCK_TAGS:
             rendered = _markdown_inline(current, base_url)
             if rendered:
-                blocks.append((current.tag, rendered))
+                append_block(current.tag, rendered)
             return
+        inline = []
+
+        def flush_inline():
+            rendered = re.sub(r"\s+", " ", "".join(inline)).strip()
+            if rendered:
+                append_block("p", rendered)
+            inline.clear()
+
         for child in current.children:
-            if isinstance(child, _Node):
+            if isinstance(child, str):
+                inline.append(child)
+            elif child.tag in _SKIP_TAGS:
+                continue
+            elif child.tag in _BLOCK_TAGS or any(
+                descendant.tag in _BLOCK_TAGS for descendant in _walk(child)
+            ):
+                flush_inline()
                 visit(child)
+            else:
+                inline.append(_markdown_inline(child, base_url))
+        flush_inline()
 
     visit(node)
     if not blocks:
@@ -168,7 +206,7 @@ class LegisMdHtmlParser:
         nodes = list(_walk(root))
 
         title = next((_plain_text(node) for node in nodes
-                      if node.tag == "h1" and _plain_text(node)), None)
+                      if node.tag in {"h1", "h2"} and _plain_text(node)), None)
         if not title:
             title = next((_plain_text(node) for node in nodes
                           if node.tag == "title" and _plain_text(node)),
@@ -187,9 +225,15 @@ class LegisMdHtmlParser:
         references = self._references(content, source.url)
         sections = self._sections(blocks)
         title = metadata.get("title") or title
-        search_text = " ".join(
-            value for value in (title, metadata.get("document_number") or "", text) if value
-        )
+        search_text = " ".join(value for value in (
+            title,
+            metadata.get("document_number"),
+            metadata.get("legal_code"),
+            metadata.get("date"),
+            metadata.get("issuer"),
+            metadata.get("document_type"),
+            text,
+        ) if value)
         markdown = "# {}\n\n{}".format(title, markdown_body).strip()
 
         return LegalDocument(
@@ -198,9 +242,11 @@ class LegisMdHtmlParser:
             language=source.language,
             title=title,
             document_number=metadata.get("document_number"),
+            legal_code=metadata.get("legal_code"),
             date=metadata.get("date"),
             issuer=metadata.get("issuer"),
             document_type=metadata.get("document_type"),
+            pdf_url=self._pdf_url(root, source.document_id, source.url),
             text=text,
             sections=sections,
             references=references,
@@ -222,6 +268,40 @@ class LegisMdHtmlParser:
             elif key in {"author", "dc.creator"} and value:
                 result["issuer"] = value.strip()
 
+        headings = [
+            _plain_text(node) for node in nodes
+            if re.fullmatch(r"h[1-6]", node.tag) and _plain_text(node)
+        ]
+        header_index = next(
+            (index for index, heading in enumerate(headings)
+             if _DOCUMENT_HEADER.search(heading) and _DOCUMENT_NUMBER.search(heading)),
+            None,
+        )
+        if header_index is not None:
+            header = headings[header_index]
+            document_type = _DOCUMENT_HEADER.search(header)
+            number = _DOCUMENT_NUMBER.search(header)
+            date_match = _DATE.search(header)
+            if document_type:
+                result["document_type"] = document_type.group("type").upper()
+            if number:
+                result["document_number"] = number.group(1)
+            if date_match:
+                result["date"] = LegisMdHtmlParser._iso_date(date_match.group("date"))
+            if header_index:
+                possible_issuer = headings[header_index - 1]
+                if (possible_issuer.isupper()
+                        and not _DOCUMENT_HEADER.search(possible_issuer)):
+                    result["issuer"] = possible_issuer
+            if header_index + 1 < len(headings):
+                possible_title = headings[header_index + 1]
+                if not re.match(r"^(publicat|modificat)\b", possible_title, re.I):
+                    result["title"] = possible_title
+
+        page_code = _LEGAL_CODE.search(page_title)
+        if page_code:
+            result["legal_code"] = page_code.group(0)
+
         label_map = {
             "issuer": ("emitent", "autoritate emitent", "adoptat de"),
             "date": ("data adopt", "data public", "data actului"),
@@ -234,7 +314,7 @@ class LegisMdHtmlParser:
             row = _plain_text(node)
             normalized = row.casefold()
             for key, labels in label_map.items():
-                if key not in result and any(label in normalized for label in labels):
+                if not result.get(key) and any(label in normalized for label in labels):
                     label = next(label for label in labels if label in normalized)
                     value = row[normalized.find(label) + len(label):].strip(" :–-\t")
                     if value:
@@ -247,6 +327,27 @@ class LegisMdHtmlParser:
         if not result.get("document_number") and number_match:
             result["document_number"] = number_match.group(1)
         return result
+
+    @staticmethod
+    def _iso_date(value: str) -> str:
+        for date_format in ("%d-%m-%Y", "%d.%m.%Y", "%d/%m/%Y"):
+            try:
+                return datetime.strptime(value, date_format).date().isoformat()
+            except ValueError:
+                continue
+        return value
+
+    @staticmethod
+    def _pdf_url(root: _Node, document_id: str, source_url: str) -> Optional[str]:
+        for node in _walk(root):
+            href = node.attrs.get("href")
+            if node.tag != "a" or not href:
+                continue
+            url = urljoin(source_url, href)
+            path = urlparse(url).path.rstrip("/")
+            if path.endswith("/cautare/downloadpdf/{}".format(document_id)):
+                return url
+        return None
 
     @staticmethod
     def _references(content: _Node, source_url: str) -> List[DocumentReference]:
@@ -263,7 +364,12 @@ class LegisMdHtmlParser:
             seen.add(url)
             query = parse_qs(urlparse(url).query)
             doc_id = next(iter(query.get("doc_id", query.get("id", []))), None)
-            references.append(DocumentReference(label, url, doc_id))
+            reference_type = (
+                "legislation" if doc_id else
+                "attachment" if re.search(r"\.(?:pdf|docx?)$", urlparse(url).path, re.I)
+                else "link"
+            )
+            references.append(DocumentReference(label, url, doc_id, reference_type))
         return references
 
     @staticmethod
@@ -295,24 +401,52 @@ class LegisMdHtmlParser:
                 max_chars: int = 1800) -> List[str]:
         chunks = []
         current = ""
+
+        def split_long_text(value: str, limit: int) -> List[str]:
+            pieces = []
+            piece = ""
+            for word in value.split():
+                while len(word) > limit:
+                    if piece:
+                        pieces.append(piece)
+                        piece = ""
+                    pieces.append(word[:limit])
+                    word = word[limit:]
+                candidate = "{} {}".format(piece, word).strip()
+                if piece and len(candidate) > limit:
+                    pieces.append(piece)
+                    piece = word
+                else:
+                    piece = candidate
+            if piece:
+                pieces.append(piece)
+            return pieces
+
         for section in sections:
-            section_text = "{}\n{}".format(section.heading, section.text).strip()
-            if not section_text:
-                continue
-            if current and len(current) + len(section_text) + 2 > max_chars:
-                chunks.append(current)
-                current = ""
-            if len(section_text) > max_chars:
-                if current:
+            paragraphs = [item.strip() for item in section.text.splitlines() if item.strip()]
+            if not paragraphs:
+                paragraphs = [""]
+            section_chunks = []
+            section_chunk = section.heading
+            for paragraph in paragraphs:
+                for piece in split_long_text(paragraph, max_chars - len(section.heading) - 1):
+                    candidate = "{}\n{}".format(section_chunk, piece).strip()
+                    if len(candidate) > max_chars and section_chunk != section.heading:
+                        section_chunks.append(section_chunk)
+                        section_chunk = section.heading
+                        candidate = "{}\n{}".format(section_chunk, piece).strip()
+                    section_chunk = candidate
+            if section_chunk.strip() != section.heading or not section_chunks:
+                section_chunks.append(section_chunk)
+            for section_chunk in section_chunks:
+                candidate = "{}\n\n{}".format(current, section_chunk).strip()
+                if current and len(candidate) > max_chars:
                     chunks.append(current)
-                    current = ""
-                for start in range(0, len(section_text), max_chars):
-                    chunks.append(section_text[start:start + max_chars])
-            else:
-                current = "{}\n\n{}".format(current, section_text).strip()
+                    current = section_chunk
+                else:
+                    current = candidate
         if current:
             chunks.append(current)
         if not chunks and text:
-            chunks = [text[start:start + max_chars]
-                      for start in range(0, len(text), max_chars)]
+            chunks = split_long_text(text, max_chars)
         return chunks

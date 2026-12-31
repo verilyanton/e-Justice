@@ -20,6 +20,7 @@ class DocumentReference:
     text: str
     url: str
     document_id: Optional[str] = None
+    reference_type: str = "link"
 
 
 @dataclass
@@ -31,9 +32,11 @@ class LegalDocument:
     language: str
     title: str
     document_number: Optional[str] = None
+    legal_code: Optional[str] = None
     date: Optional[str] = None
     issuer: Optional[str] = None
     document_type: Optional[str] = None
+    pdf_url: Optional[str] = None
     text: str = ""
     sections: List[DocumentSection] = field(default_factory=list)
     references: List[DocumentReference] = field(default_factory=list)
@@ -51,10 +54,12 @@ class LegalDocument:
                 "url": self.source_url,
                 "document_id": self.document_id,
                 "language": self.language,
+                "pdf_url": self.pdf_url,
             },
             "metadata": {
                 "title": self.title,
                 "document_number": self.document_number,
+                "legal_code": self.legal_code,
                 "date": self.date,
                 "issuer": self.issuer,
                 "document_type": self.document_type,
