@@ -91,9 +91,11 @@ def _markdown_inline(node: _Node, base_url: str = "") -> str:
         elif child.tag not in _SKIP_TAGS:
             text = _markdown_inline(child, base_url)
             if child.tag == "a" and child.attrs.get("href"):
-                output.append("[{}]({})".format(
-                    text.strip(), urljoin(base_url, child.attrs["href"])
-                ))
+                url = urljoin(base_url, child.attrs["href"])
+                if urlparse(url).scheme in {"http", "https"}:
+                    output.append("[{}]({})".format(text.strip(), url))
+                else:
+                    output.append(text)
             else:
                 output.append(text)
     return re.sub(r"[ \t]+", " ", "".join(output)).strip()

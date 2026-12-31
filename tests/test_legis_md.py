@@ -14,6 +14,7 @@ SAMPLE_HTML = """
   <h2>Articolul 1. Obiectul legii</h2>
   <p>Prezenta lege stabilește cadrul juridic.
      <a href="/cautare/getResults?doc_id=123&lang=ro">Codul civil</a>.</p>
+  <p><a href="javascript:alert(1)">Unsafe link</a></p>
   <h2>Articolul 2. Scop</h2>
   <p>Legea se aplică în Republica Moldova.</p>
 </main>
@@ -45,6 +46,8 @@ class LegisMdPreprocessorTests(unittest.TestCase):
         self.assertTrue(result["llm_chunks"])
         self.assertIn("[Codul civil](https://www.legis.md/cautare/getResults?doc_id=123&lang=ro)",
                       result["markdown"])
+        self.assertIn("Unsafe link", result["markdown"])
+        self.assertNotIn("[Unsafe link](", result["markdown"])
         self.assertEqual(result["references"][0]["document_id"], "123")
         self.assertTrue(any(section["level"] == "articolul"
                             for section in result["sections"]))
