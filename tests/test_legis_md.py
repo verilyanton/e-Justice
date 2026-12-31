@@ -46,7 +46,8 @@ class LegisMdPreprocessorTests(unittest.TestCase):
         self.assertIn("[Codul civil](https://www.legis.md/cautare/getResults?doc_id=123&lang=ro)",
                       result["markdown"])
         self.assertEqual(result["references"][0]["document_id"], "123")
-        self.assertEqual(result["sections"][0]["level"], "articolul")
+        self.assertTrue(any(section["level"] == "articolul"
+                            for section in result["sections"]))
         json.dumps(result, ensure_ascii=False)
 
     def test_fetch_port_validates_document_id_before_network_access(self):

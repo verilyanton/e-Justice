@@ -4,8 +4,8 @@ import argparse
 import json
 import sys
 
-from ejustice.adapters.legis_md import LegisMdHtmlParser, LegisMdSource
-from ejustice.application import PreprocessDocument
+from .ejustice.adapters.legis_md import LegisMdHtmlParser, LegisMdSource
+from .ejustice.application import PreprocessDocument
 
 
 def main(argv=None):

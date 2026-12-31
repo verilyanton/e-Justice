@@ -83,15 +83,17 @@ def _plain_text(node: _Node) -> str:
     return re.sub(r"\s+", " ", " ".join(parts)).strip()
 
 
-def _markdown_inline(node: _Node) -> str:
+def _markdown_inline(node: _Node, base_url: str = "") -> str:
     output = []
     for child in node.children:
         if isinstance(child, str):
             output.append(child)
         elif child.tag not in _SKIP_TAGS:
-            text = _markdown_inline(child)
+            text = _markdown_inline(child, base_url)
             if child.tag == "a" and child.attrs.get("href"):
-                output.append("[{}]({})".format(text.strip(), child.attrs["href"]))
+                output.append("[{}]({})".format(
+                    text.strip(), urljoin(base_url, child.attrs["href"])
+                ))
             else:
                 output.append(text)
     return re.sub(r"[ \t]+", " ", "".join(output)).strip()
@@ -111,14 +113,14 @@ def _content_node(root: _Node) -> _Node:
     return body or root
 
 
-def _blocks(node: _Node) -> List[Tuple[str, str]]:
+def _blocks(node: _Node, base_url: str) -> List[Tuple[str, str]]:
     blocks = []
 
     def visit(current: _Node):
         if current.tag in _SKIP_TAGS:
             return
         if current.tag in _BLOCK_TAGS:
-            rendered = _markdown_inline(current)
+            rendered = _markdown_inline(current, base_url)
             if rendered:
                 blocks.append((current.tag, rendered))
             return
@@ -163,13 +165,14 @@ class LegisMdHtmlParser:
         content = _content_node(root)
         nodes = list(_walk(root))
 
-        title = next(
-            (_plain_text(node) for node in nodes if node.tag in {"h1", "title"}
-             and _plain_text(node)),
-            "Document {}".format(source.document_id),
-        )
+        title = next((_plain_text(node) for node in nodes
+                      if node.tag == "h1" and _plain_text(node)), None)
+        if not title:
+            title = next((_plain_text(node) for node in nodes
+                          if node.tag == "title" and _plain_text(node)),
+                         "Document {}".format(source.document_id))
         metadata = self._metadata(tree.meta, nodes, title)
-        blocks = _blocks(content)
+        blocks = _blocks(content, source.url)
         markdown_lines = []
         for tag, text in blocks:
             if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
@@ -224,7 +227,7 @@ class LegisMdHtmlParser:
             "document_number": ("numărul actului", "numarul actului", "nr. actului"),
         }
         for node in nodes:
-            if node.tag not in {"tr", "dt", "div", "li"}:
+            if node.tag not in {"tr", "dt", "div", "li", "p"}:
                 continue
             row = _plain_text(node)
             normalized = row.casefold()
